@@ -31,6 +31,15 @@ def startup():
     Base.metadata.create_all(bind=engine)
 
 
+@app.get("/")
+def root():
+    return {
+        "service": "Ironwood Ingest Service",
+        "docs": "/docs",
+        "health": "/health",
+    }
+
+
 def tenant_id_header(x_tenant_id: Optional[str] = Header(default=None)):
     return x_tenant_id or DEFAULT_TENANT_ID
 

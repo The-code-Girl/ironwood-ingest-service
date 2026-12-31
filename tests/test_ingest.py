@@ -164,6 +164,16 @@ def test_authentication():
     assert client.get("/health").status_code == 200
 
 
+def test_root_endpoint():
+    response = TestClient(app).get("/")
+    assert response.status_code == 200
+    assert response.json() == {
+        "service": "Ironwood Ingest Service",
+        "docs": "/docs",
+        "health": "/health",
+    }
+
+
 def test_ready_endpoint():
     client = TestClient(app)
     response = client.get("/ready")
