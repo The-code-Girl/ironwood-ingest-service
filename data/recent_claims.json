@@ -1,0 +1,32 @@
+{
+ "data": [
+  {
+   "mbr_id": "SYN-M-967826",
+   "code": "FLU",
+   "service_date": "2026-11-08",
+   "received_date": "2026-12-13",
+   "note": "informational"
+  },
+  {
+   "mbr_id": "SYN-M-780553",
+   "code": "AWV",
+   "service_date": "2026-10-30",
+   "received_date": "2026-12-11",
+   "note": "informational"
+  },
+  {
+   "mbr_id": "SYN-M-976967",
+   "code": "AWV",
+   "service_date": "2026-11-03",
+   "received_date": "2026-12-10",
+   "note": "informational"
+  },
+  {
+   "mbr_id": "SYN-M-843348",
+   "code": "AWV",
+   "service_date": "2026-12-02",
+   "received_date": "2026-12-19",
+   "note": "informational"
+  }
+ ]
+}
