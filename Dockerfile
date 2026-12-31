@@ -9,7 +9,6 @@ COPY app ./app
 COPY data ./data
 
 ENV DATABASE_URL=sqlite:///./data/ironwood.db
-ENV APP_API_TOKEN=change-me
 
 EXPOSE 8000
 
