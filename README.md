@@ -91,14 +91,13 @@ docker run --rm -p 8000:8000 \
 
 For a public deployment, replace the SQLite volume with a persistent PostgreSQL `DATABASE_URL` and configure a secret for `APP_API_TOKEN`.
 
-## Architecture note (300 words maximum)
-
+## Architecture note
 For 5 million records per tenant, ingestion should move to durable queue-backed jobs with one batch or page per message. Producers should apply rate limits and backpressure from queue depth, database latency, and worker capacity. Each record can be validated and fingerprinted independently, then committed with a tenant-scoped transaction; PostgreSQL unique constraints on `(tenant_id, fingerprint)` and `(tenant_id, identity_key)` provide replay and identity race protection. Store golden members and source provenance separately, and partition append-heavy quarantine and event tables by tenant or time, with indexes on `(tenant_id, identity_key)`, `(tenant_id, golden_member_id)`, and outreach filters. Tenant ID must be required in every primary query and guard every foreign key. PostgreSQL row locking or transaction retry can serialize concurrent updates for the same identity.
 
 Use dead-letter queues for poison records and retryable failures separately. Retries must remain safe because event fingerprints and database transactions make repeated delivery idempotent. Scale API reads with read replicas and short-lived Redis caching for admin/search responses, with cache keys always tenant-prefixed and invalidation after successful ingestion. Keep member writes on the primary.
 
 Observability should include batch ID, tenant ID, counts, durations, queue lag, and quarantine rate, never names or other PHI. Use health for process liveness and readiness for database/queue readiness. Keep encrypted backups and object storage for original quarantined records. Migration to PostgreSQL also enables stronger concurrency, partition maintenance, connection pooling, and operational recovery.
 
-## AI usage note (150 words maximum)
+## AI usage note
 
 AI assistance was used to structure the implementation plan, reason about identity matching and idempotency, review merge edge cases, draft tests and documentation, and debug failing code. I reviewed the resulting implementation and test behavior, and I am responsible for validating it in this project and explaining the design decisions.
