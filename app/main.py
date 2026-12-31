@@ -266,3 +266,78 @@ def admin_status(
         "last_ingestion_status": last.status if last else None,
         "latest_batch_counts": latest_counts,
     }
+
+@app.get("/exports/helio/sms.csv", dependencies=[Depends(verify_token)])
+def export_helio_sms(
+    db: Session = Depends(get_db),
+    tenant_id: str = Depends(tenant_id_header),
+):
+    import csv
+    import hashlib
+    import hmac
+    import io
+    import os
+
+    from fastapi.responses import Response
+
+    secret = os.getenv("HELIO_EXPORT_HMAC_KEY")
+    if not secret:
+        raise HTTPException(
+            status_code=503,
+            detail="Helio export is not configured",
+        )
+
+    members = db.query(Member).filter(
+        Member.tenant_id == tenant_id,
+        Member.enrollment_status == "active",
+        Member.outreach_opt_out.is_(False),
+    ).order_by(Member.golden_member_id).all()
+
+    output = io.StringIO()
+    writer = csv.writer(output)
+
+    writer.writerow([
+        "vendor_member_ref",
+        "first_name",
+        "phone",
+        "language_code",
+    ])
+
+    for member in members:
+        phone = (member.phone or "").strip()
+        language = (member.preferred_language or "").strip().lower()
+        first_name = (member.first_name or "").strip()
+        if first_name.startswith(("=", "+", "-", "@")):
+            first_name = "'" + first_name
+
+        if not phone or not first_name:
+            continue
+
+        if language not in {"en", "es"}:
+            continue
+
+        reference_input = (
+            f"{tenant_id}:{member.golden_member_id}"
+        ).encode("utf-8")
+
+        vendor_ref = hmac.new(
+            secret.encode("utf-8"),
+            reference_input,
+            hashlib.sha256,
+        ).hexdigest()[:32]
+
+        writer.writerow([
+            f"HLP-{vendor_ref}",
+            first_name,
+            phone,
+            language.upper(),
+        ])
+
+    return Response(
+        content=output.getvalue(),
+        media_type="text/csv",
+        headers={
+            "Content-Disposition":
+                'attachment; filename="helio_sms_export.csv"'
+        },
+    )

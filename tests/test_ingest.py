@@ -214,3 +214,151 @@ def test_ready_endpoint():
     client = TestClient(app)
     response = client.get("/ready")
     assert response.status_code == 200
+
+def test_helio_export_includes_only_eligible_minimum_fields(db, monkeypatch):
+    import csv
+    import io
+
+    monkeypatch.setenv("HELIO_EXPORT_HMAC_KEY", "test-export-secret")
+
+    records = [
+        member(mbr_id="EXPORT-1", first_name="Ada", phone="317-555-0101", preferred_language="en"),
+        member(mbr_id="EXPORT-2", first_name="Grace", phone="317-555-0102", preferred_language="es"),
+        member(mbr_id="EXPORT-3", phone="317-555-0103", outreach_opt_out="yes"),
+        member(mbr_id="EXPORT-4", phone="317-555-0104", outreach_opt_out=""),
+        member(mbr_id="EXPORT-5", phone="317-555-0105", enrollment_status="pending"),
+        member(mbr_id="EXPORT-6", phone="317-555-0106", enrollment_status="deceased"),
+        member(mbr_id="EXPORT-7", phone="317-555-0107", preferred_language="fr"),
+    ]
+    ingest_records(db, records, "2026-12-23")
+
+    client = TestClient(app)
+    response = client.get(
+        "/exports/helio/sms.csv",
+        headers={"Authorization": "Bearer local-dev-token"},
+    )
+
+    assert response.status_code == 200
+    assert response.headers["content-type"].startswith("text/csv")
+    assert "attachment" in response.headers["content-disposition"]
+
+    reader = csv.DictReader(io.StringIO(response.text))
+    rows = list(reader)
+
+    assert reader.fieldnames == [
+        "vendor_member_ref", "first_name", "phone", "language_code"
+    ]
+    assert len(rows) == 2
+    assert {row["first_name"] for row in rows} == {"Ada", "Grace"}
+    assert {row["language_code"] for row in rows} == {"EN", "ES"}
+    assert {row["phone"] for row in rows} == {"317-555-0101", "317-555-0102"}
+    assert all(row["vendor_member_ref"].startswith("HLP-") for row in rows)
+    member_a = db.query(Member).filter_by(source_mbr_id="EXPORT-1").one()
+    import hashlib
+    import hmac
+    expected_ref = "HLP-" + hmac.new(
+        b"test-export-secret",
+        f"ironwood-health-alliance:{member_a.golden_member_id}".encode(),
+        hashlib.sha256,
+    ).hexdigest()[:32]
+    assert next(row for row in rows if row["first_name"] == "Ada")["vendor_member_ref"] == expected_ref
+    for private_value in (
+        "EXPORT-1", "EXPORT-2", "risk_score", "open_gaps",
+        "birth_year", "last_name", "last_contact_at",
+    ):
+        assert private_value not in response.text
+
+
+def test_helio_export_requires_hmac_secret(monkeypatch):
+    monkeypatch.delenv("HELIO_EXPORT_HMAC_KEY", raising=False)
+
+    response = TestClient(app).get(
+        "/exports/helio/sms.csv",
+        headers={"Authorization": "Bearer local-dev-token"},
+    )
+
+    assert response.status_code == 503
+
+
+def test_helio_export_requires_authentication(monkeypatch):
+    monkeypatch.setenv("HELIO_EXPORT_HMAC_KEY", "test-export-secret")
+    response = TestClient(app).get("/exports/helio/sms.csv")
+    assert response.status_code == 401
+
+
+def test_helio_export_escapes_spreadsheet_formula_names(db, monkeypatch):
+    import csv
+    import io
+
+    monkeypatch.setenv("HELIO_EXPORT_HMAC_KEY", "test-export-secret")
+    ingest_records(
+        db,
+        [member(mbr_id="FORMULA-1", first_name="=1+1", phone="317-555-0199")],
+        "2026-12-23",
+    )
+
+    response = TestClient(app).get(
+        "/exports/helio/sms.csv",
+        headers={"Authorization": "Bearer local-dev-token"},
+    )
+    rows = list(csv.DictReader(io.StringIO(response.text)))
+    assert response.status_code == 200
+    assert rows[0]["first_name"] == "'=1+1"
+
+
+def test_helio_export_is_tenant_scoped(db, monkeypatch):
+    import csv
+    import io
+
+    monkeypatch.setenv("HELIO_EXPORT_HMAC_KEY", "test-export-secret")
+
+    ingest_records(
+        db,
+        [member(mbr_id="TENANT-A", first_name="Visible")],
+        "2026-12-23",
+        tenant_id="ironwood-health-alliance",
+    )
+    ingest_records(
+        db,
+        [member(mbr_id="TENANT-B", first_name="Hidden")],
+        "2026-12-23",
+        tenant_id="another-tenant",
+    )
+
+    response = TestClient(app).get(
+        "/exports/helio/sms.csv",
+        headers={"Authorization": "Bearer local-dev-token"},
+    )
+
+    assert response.status_code == 200
+    rows = list(csv.DictReader(io.StringIO(response.text)))
+    assert [row["first_name"] for row in rows] == ["Visible"]
+    assert "Hidden" not in response.text
+
+
+def test_helio_export_excludes_missing_phone(db, monkeypatch):
+    import csv
+    import io
+
+    monkeypatch.setenv("HELIO_EXPORT_HMAC_KEY", "test-export-secret")
+
+    ingest_records(
+        db,
+        [
+            member(mbr_id="PHONE-1", first_name="HasPhone", phone="317-555-0111"),
+            member(mbr_id="PHONE-2", first_name="NoPhone", phone="317-555-0112"),
+        ],
+        "2026-12-23",
+    )
+
+    no_phone = db.query(Member).filter_by(source_mbr_id="PHONE-2").one()
+    no_phone.phone = ""
+    db.commit()
+
+    response = TestClient(app).get(
+        "/exports/helio/sms.csv",
+        headers={"Authorization": "Bearer local-dev-token"},
+    )
+
+    rows = list(csv.DictReader(io.StringIO(response.text)))
+    assert [row["first_name"] for row in rows] == ["HasPhone"]
