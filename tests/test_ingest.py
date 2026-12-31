@@ -28,7 +28,9 @@ def db():
 
 
 @pytest.fixture(autouse=True)
-def override_database(db):
+def override_database(db, monkeypatch):
+    monkeypatch.setenv("APP_API_TOKEN", "local-dev-token")
+    monkeypatch.setenv("APP_TENANT_ID", "ironwood-health-alliance")
     app.dependency_overrides[get_db] = lambda: db
     yield
     app.dependency_overrides.clear()
@@ -140,9 +142,10 @@ def test_tenant_isolation(db):
     assert db.query(Member).filter_by(tenant_id="tenant-b").count() == 1
 
 
-def test_outcome_persistence(db):
+def test_outcome_persistence(db, monkeypatch):
     ingest_records(db, [member()], "2026-12-23", tenant_id="tenant-a")
     member_row = db.query(Member).filter_by(tenant_id="tenant-a").one()
+    monkeypatch.setenv("APP_TENANT_ID", "tenant-a")
     client = TestClient(app)
     response = client.post(
         "/outcomes",
@@ -158,10 +161,43 @@ def test_outcome_persistence(db):
     assert db.query(OutreachOutcome).filter_by(tenant_id="tenant-a").count() == 1
 
 
+def test_member_search_uses_request_body_and_respects_tenant(db):
+    ingest_records(db, [member()], "2026-12-23")
+    response = TestClient(app).post(
+        "/members/search",
+        headers={"Authorization": "Bearer local-dev-token"},
+        json={"last_name": "Lovelace", "page": 1, "page_size": 10},
+    )
+    assert response.status_code == 200
+    assert response.json()["total"] == 1
+
+
 def test_authentication():
     client = TestClient(app)
-    assert client.get("/members/search").status_code == 401
+    assert client.post("/members/search", json={}).status_code == 401
     assert client.get("/health").status_code == 200
+
+
+def test_protected_route_fails_closed_without_configured_token(monkeypatch):
+    monkeypatch.delenv("APP_API_TOKEN")
+    response = TestClient(app).post(
+        "/members/search",
+        headers={"Authorization": "Bearer local-dev-token"},
+        json={},
+    )
+    assert response.status_code == 503
+
+
+def test_tenant_header_cannot_override_authenticated_tenant():
+    response = TestClient(app).post(
+        "/members/search",
+        headers={
+            "Authorization": "Bearer local-dev-token",
+            "X-Tenant-ID": "another-tenant",
+        },
+        json={},
+    )
+    assert response.status_code == 403
 
 
 def test_root_endpoint():
@@ -177,4 +213,4 @@ def test_root_endpoint():
 def test_ready_endpoint():
     client = TestClient(app)
     response = client.get("/ready")
-    assert response.status_code in {200, 503}
+    assert response.status_code == 200

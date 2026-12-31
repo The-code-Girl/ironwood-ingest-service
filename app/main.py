@@ -15,9 +15,8 @@ from app.models import (
     OutreachOutcome,
     QuarantineRecord,
 )
-from app.schemas import MemberResponse, OutcomeCreate
+from app.schemas import MemberResponse, MemberSearch, OutcomeCreate
 from app.services import (
-    DEFAULT_TENANT_ID,
     ingest_records,
     load_member_exports,
     utc_now,
@@ -40,8 +39,13 @@ def root():
     }
 
 
-def tenant_id_header(x_tenant_id: Optional[str] = Header(default=None)):
-    return x_tenant_id or DEFAULT_TENANT_ID
+def tenant_id_header(
+    x_tenant_id: Optional[str] = Header(default=None),
+    authenticated_tenant: str = Depends(verify_token),
+):
+    if x_tenant_id and x_tenant_id != authenticated_tenant:
+        raise HTTPException(status_code=403, detail="Tenant access denied")
+    return authenticated_tenant
 
 
 def parse_utc(value: Optional[str]) -> Optional[str]:
@@ -85,26 +89,25 @@ def ingest(
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 
 
-@app.get("/members/search", dependencies=[Depends(verify_token)])
+@app.post("/members/search", dependencies=[Depends(verify_token)])
 def search_members(
-    last_name: Optional[str] = Query(default=None, min_length=1),
-    care_manager: Optional[str] = Query(default=None, min_length=1),
-    page: int = Query(default=1, ge=1),
-    page_size: int = Query(default=50, ge=1, le=100),
+    criteria: MemberSearch,
     db: Session = Depends(get_db),
     tenant_id: str = Depends(tenant_id_header),
 ):
     query = db.query(Member).filter(Member.tenant_id == tenant_id)
-    if last_name:
-        query = query.filter(Member.last_name.ilike(f"%{last_name.strip()}%"))
-    if care_manager:
-        query = query.filter(Member.care_manager.ilike(f"%{care_manager.strip()}%"))
+    if criteria.last_name:
+        query = query.filter(Member.last_name.ilike(f"%{criteria.last_name.strip()}%"))
+    if criteria.care_manager:
+        query = query.filter(Member.care_manager.ilike(f"%{criteria.care_manager.strip()}%"))
     total = query.count()
-    rows = query.order_by(Member.last_name, Member.first_name).offset((page - 1) * page_size).limit(page_size).all()
+    rows = query.order_by(Member.last_name, Member.first_name).offset(
+        (criteria.page - 1) * criteria.page_size
+    ).limit(criteria.page_size).all()
     return {
         "items": [member_response(row) for row in rows],
-        "page": page,
-        "page_size": page_size,
+        "page": criteria.page,
+        "page_size": criteria.page_size,
         "total": total,
     }
 
